@@ -1,7 +1,7 @@
 FROM python:3.13-slim
 RUN pip install --no-cache-dir fastapi==0.170.8 uvicorn==0.58.0 tzdata==2026.6 "garminconnect[workout]==0.3.23" curl_cffi==0.18.0
 WORKDIR /app
-COPY server.py index.html sample-plan.json test_server.py ./
+COPY server.py index.html icon.svg touch.png sample-plan.json test_server.py ./
 ENV PYTHONDONTWRITEBYTECODE=1 FIT_DB=/data/fitness.db TZ=America/Chicago
 USER 99:100
 EXPOSE 8080

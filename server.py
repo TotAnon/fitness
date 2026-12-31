@@ -174,6 +174,16 @@ def index():
     return FileResponse(HERE / "index.html", media_type="text/html")
 
 
+@app.get("/icon.svg")
+def icon():
+    return FileResponse(HERE / "icon.svg", media_type="image/svg+xml")
+
+
+@app.get("/touch.png")
+def touch_icon():
+    return FileResponse(HERE / "touch.png", media_type="image/png")
+
+
 @app.get("/health")
 def health():
     with db() as c:
