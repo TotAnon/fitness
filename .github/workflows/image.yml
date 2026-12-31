@@ -21,7 +21,9 @@ jobs:
         run: |
           run() { "$@" > out.txt 2>&1 || { cat out.txt; echo "::error::$1 $2: $(tail -n 3 out.txt | tr '\n' ' ')"; exit 1; }; cat out.txt; }
           echo "$TOKEN" | run docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # The registry sometimes answers "blob unknown" right after an upload; a retry gets past it.
+          push() { for i in 1 2 3; do docker push "$1" && return; sleep 15; done; run docker push "$1"; }
           IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
           TAGS="sha-${GITHUB_SHA::7}"
           if [ "$GITHUB_REF_TYPE" = tag ]; then TAGS="$TAGS $GITHUB_REF_NAME"; else TAGS="$TAGS latest"; fi
-          for t in $TAGS; do docker tag app "$IMAGE:$t"; run docker push "$IMAGE:$t"; done
+          for t in $TAGS; do docker tag app "$IMAGE:$t"; push "$IMAGE:$t"; done
