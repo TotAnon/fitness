@@ -20,7 +20,7 @@ p{margin:4px 0}
 .dim{color:var(--dim);font-size:15px}
 .big{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums;margin:2px 0 4px}
 .card{background:var(--card);border-radius:14px;padding:16px;margin:12px 0;border-left:4px solid transparent}
-.card.changed{border-left-color:var(--go)}.card.skipped{border-left-color:var(--bad)}.card.skipped .big{text-decoration:line-through;color:var(--dim)}
+.card.done{border-left-color:var(--done)}.card.changed{border-left-color:var(--go)}.card.skipped{border-left-color:var(--bad)}.card.skipped .big{text-decoration:line-through;color:var(--dim)}
 button,input,textarea{font:inherit;color:inherit}
 button{min-height:48px;border-radius:10px;border:1px solid var(--line);background:transparent;padding:0 14px;cursor:pointer;touch-action:manipulation}
 button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--go);outline-offset:2px}
@@ -146,14 +146,19 @@ function summary(s){const W=workout(s.workout_id);
     if(b.status==='as_planned')return null;
     return`${b.name}: ${b.status==='skipped'?'skipped':did(b.sets,u)}${b.note?' – '+b.note:''}`}).filter(Boolean)}
 
-function drawHome(){const[next,...later]=S.queue;
-  view.append(el('p',{class:'dim'},'Next lift'),el('h1',{},next.name));
-  const c=el('section',{class:'card'});
-  for(const e of next.exercises)c.append(el('div',{class:'item'},el('span',{},e.name),el('span',{class:'dim'},plan(e))));
-  view.append(c,el('button',{class:'go',onclick:()=>open(next)},'Start '+next.name.toLowerCase()),
-    el('div',{class:'row'},el('button',{onclick(){if(!confirm(`Skip ${next.name.toLowerCase()} and move it to the back of the line?`))return;
-      const note=prompt('Why? (optional)')??'';act('api/skip',{workout_id:next.id,note})}},'Skip it')));
-  view.append(el('h2',{},'Do a different one'));const q=el('section',{class:'card'});
+function drawHome(){const T=S.today,tw=T&&workout(T.workout_id);
+  const next=T?tw:S.queue[0],later=S.queue.filter(w=>w!==next);
+  if(T){const d=new Date(T.date+'T12:00').toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'});
+    view.append(el('p',{class:'dim'},'Today · '+d),el('h1',{},tw?tw.name:T.runs.length?'Run day':'Rest day'))}
+  else view.append(el('p',{class:'dim'},'Next lift'),el('h1',{},next.name));
+  if(T?.runs.length){const r=el('section',{class:'card'});for(const x of T.runs)r.append(el('div',{class:'item'},el('span',{},'Run'),el('span',{class:'dim'},x)));view.append(r)}
+  if(next&&T?.logged)view.append(el('section',{class:'card done'},el('p',{},`${next.name} ${T.logged==='skipped'?'marked skipped':'saved'} ✓`),el('p',{class:'dim'},'Fix it under Recent with Edit.')));
+  else if(next){const c=el('section',{class:'card'});
+    for(const e of next.exercises)c.append(el('div',{class:'item'},el('span',{},e.name),el('span',{class:'dim'},plan(e))));
+    view.append(c,el('button',{class:'go',onclick:()=>open(next)},'Start '+next.name.toLowerCase()),
+      el('div',{class:'row'},el('button',{onclick(){if(!confirm(`Mark ${next.name.toLowerCase()} as skipped?`))return;
+        const note=prompt('Why? (optional)')??'';act('api/skip',{workout_id:next.id,note})}},'Skip it')))}
+  view.append(el('h2',{},next?'Do a different one':'Lift anyway'));const q=el('section',{class:'card'});
   for(const w of later)q.append(el('div',{class:'item'},el('span',{},w.name),el('button',{'aria-label':'Start '+w.name,onclick:()=>open(w)},'Start')));
   view.append(q);
   if(S.recent.length){view.append(el('h2',{},'Recent'));const r=el('section',{class:'card'});

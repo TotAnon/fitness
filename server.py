@@ -17,6 +17,8 @@ DB = os.environ.get("FIT_DB", "/data/fitness.db")
 TZ = ZoneInfo(os.environ.get("TZ", "America/Chicago"))
 HERE = Path(__file__).parent
 PLAN = Path(os.environ.get("FIT_PLAN", "/data/plan.json"))  # read once, when the database is empty
+# The watch calendar: [{"date": "2027-01-04", "workout": "Squat" or null, "runs": ["3 mi easy"]}]. Read on every request.
+SCHEDULE = Path(os.environ.get("FIT_SCHEDULE", "/data/schedule.json"))
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS workouts(
@@ -114,7 +116,20 @@ def state(c):
                                                     (s["id"], r["exercise_id"]))]
             d["blocks"].append(b)
         recent.append(d)
-    return {"queue": queue, "recent": recent}
+    return {"queue": queue, "recent": recent, "today": today(c, queue)}
+
+
+def today(c, queue):
+    date = datetime.now(TZ).date().isoformat()
+    try:
+        cal = json.loads(SCHEDULE.read_text())
+    except (OSError, ValueError):
+        return None  # no calendar: the app falls back to the queue
+    day = next((d for d in cal if d.get("date") == date), {})
+    w = next((w for w in queue if w["name"] == day.get("workout")), None)
+    done = w and c.execute("SELECT status FROM sessions WHERE workout_id=? AND substr(started_at,1,10)=? ORDER BY id DESC",
+                           (w["id"], date)).fetchone()
+    return {"date": date, "workout_id": w and w["id"], "runs": day.get("runs", []), "logged": done and done[0]}
 
 
 class WorkoutRef(BaseModel):

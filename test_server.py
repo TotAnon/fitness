@@ -2,6 +2,11 @@ import os, tempfile, unittest
 from pathlib import Path
 os.environ["FIT_DB"] = os.path.join(tempfile.mkdtemp(), "t.db")
 os.environ["FIT_PLAN"] = str(Path(__file__).parent / "sample-plan.json")
+import json
+from datetime import datetime
+from zoneinfo import ZoneInfo
+CAL = os.path.join(os.path.dirname(os.environ["FIT_DB"]), "schedule.json")
+os.environ["FIT_SCHEDULE"] = CAL
 import server as s
 from fastapi import HTTPException
 
@@ -56,6 +61,21 @@ class T(unittest.TestCase):
         st = s.skip(s.SkipIn(workout_id=first["id"], note="sick"))
         self.assertEqual(st["queue"][-1]["id"], first["id"])
         self.assertEqual(st["recent"][0]["note"], "sick")
+
+
+    def test_today(self):
+        q = s.get_state()["queue"]
+        date = datetime.now(ZoneInfo("America/Chicago")).date().isoformat()
+        Path(CAL).write_text(json.dumps([{"date": date, "workout": q[1]["name"], "runs": ["2 mi easy"]}]))
+        t = s.get_state()["today"]
+        self.assertEqual((t["workout_id"], t["runs"]), (q[1]["id"], ["2 mi easy"]))
+        self.assertNotEqual(t["logged"], "done")
+        s.log(s.LogIn(client_id="today-0001", workout_id=q[1]["id"], blocks=[]))
+        self.assertEqual(s.get_state()["today"]["logged"], "done")
+        Path(CAL).write_text("[]")
+        self.assertIsNone(s.get_state()["today"]["workout_id"])
+        os.remove(CAL)
+        self.assertIsNone(s.get_state()["today"])
 
 
 if __name__ == "__main__":
