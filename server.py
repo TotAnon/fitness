@@ -1,4 +1,5 @@
-"""Fitness logging app. Single user, no login of its own: only expose it behind Cloudflare Access.
+"""Fitness logging app: the day's workout as the watch shows it; mark what changed and save once.
+Single user, no login of its own: only expose it behind Cloudflare Access.
 Data: one SQLite file (FIT_DB). Weights in lb. Holds no Garmin login; sync is a separate tool."""
 import json
 import os
@@ -35,6 +36,12 @@ CREATE TABLE IF NOT EXISTS sets(
   exercise_id INTEGER NOT NULL REFERENCES exercises(id), set_no INTEGER NOT NULL,
   target_reps INTEGER, target_weight REAL, reps INTEGER NOT NULL, weight REAL, logged_at TEXT NOT NULL,
   PRIMARY KEY(session_id, exercise_id, set_no));
+CREATE TABLE IF NOT EXISTS results(
+  session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  exercise_id INTEGER NOT NULL REFERENCES exercises(id),
+  status TEXT NOT NULL CHECK(status IN ('as_planned','changed','skipped')),
+  plan_sets INTEGER, plan_reps INTEGER, plan_unit TEXT, plan_weight REAL, note TEXT,
+  PRIMARY KEY(session_id, exercise_id));
 CREATE TABLE IF NOT EXISTS weight_changes(
   id INTEGER PRIMARY KEY, at TEXT NOT NULL, session_id INTEGER, exercise_id INTEGER NOT NULL,
   old REAL, new REAL, reason TEXT NOT NULL);
@@ -67,6 +74,11 @@ def db():
 def init():
     con = sqlite3.connect(DB)
     con.executescript(SCHEMA)
+    cols = {r[1] for r in con.execute("PRAGMA table_info(sessions)")}
+    for col in ("client_id", "edited_at"):
+        if col not in cols:
+            con.execute(f"ALTER TABLE sessions ADD COLUMN {col} TEXT")
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS session_client ON sessions(client_id)")
     con.close()
     with db() as c:
         if c.execute("SELECT 1 FROM workouts").fetchone():
@@ -77,28 +89,6 @@ def init():
             for i, x in enumerate(w["exercises"], 1):
                 c.execute(f"INSERT INTO exercises(workout_id,pos,{','.join(KEYS)}) VALUES({','.join('?' * (len(KEYS) + 2))})",
                           (wid, i, *(x[k] for k in KEYS)))
-
-
-def round5(x):
-    return 5 * round(x / 5)
-
-
-def next_weight(target, step, planned_sets, sets, feel, back):
-    """The agreed rule. sets = [(reps, weight, target_reps)] logged for a main lift."""
-    if not sets:
-        return target, "nothing logged, keep the weight"
-    hit = len(sets) >= planned_sets and all(r >= tr and (w or 0) >= target for r, w, tr in sets)
-    if hit:
-        if back == "worse":
-            return target, "all sets done, but back felt worse: hold"
-        if feel == "easy":
-            return target + step, f"all sets done with reps left: +{step:g}"
-        return target, "all sets done but hard: repeat"
-    done = sum(r for r, w, _ in sets if (w or 0) >= target)
-    asked = planned_sets * sets[0][2]
-    if done < 0.75 * asked:
-        return round5(target * 0.925), "missed a lot at this weight: drop about 7.5%"
-    return target, "missed a few reps: repeat"
 
 
 def workout_json(c, w):
@@ -112,46 +102,51 @@ def to_back(c, wid):
 
 def state(c):
     queue = [workout_json(c, w) for w in c.execute("SELECT * FROM workouts ORDER BY queue_pos")]
-    a = c.execute("SELECT * FROM sessions WHERE status='active'").fetchone()
-    active = None
-    if a:
-        active = dict(a)
-        active["workout"] = next(w for w in queue if w["id"] == a["workout_id"])
-        active["sets"] = [dict(r) for r in c.execute("SELECT * FROM sets WHERE session_id=?", (a["id"],))]
     recent = []
     for s in c.execute("""SELECT s.*, w.name FROM sessions s JOIN workouts w ON w.id=s.workout_id
-                          WHERE status!='active' ORDER BY s.id DESC LIMIT 8""").fetchall():
+                          WHERE status!='active' ORDER BY s.started_at DESC, s.id DESC LIMIT 10""").fetchall():
         d = dict(s)
-        d["main"] = [dict(r) for r in c.execute("""SELECT e.name, t.reps, t.weight FROM sets t JOIN exercises e
-            ON e.id=t.exercise_id WHERE t.session_id=? AND e.is_main=1 ORDER BY t.set_no""", (s["id"],))]
-        d["changes"] = [dict(r) for r in c.execute("""SELECT e.name, w.old, w.new, w.reason FROM weight_changes w
-            JOIN exercises e ON e.id=w.exercise_id WHERE w.session_id=? AND e.is_main=1""", (s["id"],))]
+        d["blocks"] = []
+        for r in c.execute("""SELECT r.*, e.name FROM results r JOIN exercises e ON e.id=r.exercise_id
+                              WHERE r.session_id=? ORDER BY e.pos""", (s["id"],)):
+            b = dict(r)
+            b["sets"] = [dict(x) for x in c.execute("SELECT reps, weight FROM sets WHERE session_id=? AND exercise_id=? ORDER BY set_no",
+                                                    (s["id"], r["exercise_id"]))]
+            d["blocks"].append(b)
         recent.append(d)
-    return {"active": active, "queue": queue, "recent": recent}
+    return {"queue": queue, "recent": recent}
 
 
 class WorkoutRef(BaseModel):
     workout_id: int
 
 
-class SetIn(BaseModel):
-    session_id: int
-    exercise_id: int
-    set_no: int = Field(ge=1, le=20)
-    reps: int = Field(ge=0, le=999)
-    weight: float | None = Field(default=None, ge=0, le=2000)
-    done: bool = True
-
-
-class FinishIn(BaseModel):
-    session_id: int
-    feel: str = Field(pattern="^(easy|hard)$")
-    back: str = Field(pattern="^(ok|worse)$")
+class SkipIn(BaseModel):
+    workout_id: int
     note: str = Field(default="", max_length=1000)
 
 
-class SessionRef(BaseModel):
-    session_id: int
+class SetV(BaseModel):
+    reps: int = Field(ge=0, le=999)
+    weight: float | None = Field(default=None, ge=0, le=2000)
+
+
+class BlockIn(BaseModel):
+    exercise_id: int
+    status: str = Field(pattern="^(as_planned|changed|skipped)$")
+    sets: list[SetV] = Field(default=[], max_length=20)
+    note: str = Field(default="", max_length=500)
+
+
+class LogIn(BaseModel):
+    client_id: str = Field(pattern="^[A-Za-z0-9-]{8,64}$")
+    workout_id: int
+    session_id: int | None = None  # set when editing a saved workout
+    started_at: str | None = Field(default=None, max_length=40)
+    blocks: list[BlockIn] = Field(max_length=30)
+    feel: str | None = Field(default=None, pattern="^(easy|hard)$")
+    back: str | None = Field(default=None, pattern="^(ok|worse)$")
+    note: str = Field(default="", max_length=1000)
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -197,82 +192,65 @@ def get_state():
         return state(c)
 
 
-@app.post("/api/start")
-def start(b: WorkoutRef):
+@app.post("/api/log")
+def log(b: LogIn):
+    """Save a whole workout. Safe to resend: the same client_id saves once."""
     with db() as c:
-        if c.execute("SELECT 1 FROM sessions WHERE status='active'").fetchone():
-            raise HTTPException(409, "A workout is already open")
-        if not c.execute("SELECT 1 FROM workouts WHERE id=?", (b.workout_id,)).fetchone():
+        if not b.session_id and c.execute("SELECT 1 FROM sessions WHERE client_id=?", (b.client_id,)).fetchone():
+            return state(c)
+        ex = {e["id"]: e for e in c.execute("SELECT * FROM exercises WHERE workout_id=?", (b.workout_id,))}
+        if not ex:
             raise HTTPException(404, "No such workout")
-        c.execute("INSERT INTO sessions(workout_id,status,started_at) VALUES(?,'active',?)", (b.workout_id, now()))
-        return state(c)
-
-
-@app.post("/api/set")
-def log_set(b: SetIn):
-    """Safe to resend: the same set overwrites itself."""
-    with db() as c:
-        e = c.execute("""SELECT e.*, s.status FROM sessions s JOIN exercises e ON e.workout_id=s.workout_id
-                         WHERE s.id=? AND e.id=?""", (b.session_id, b.exercise_id)).fetchone()
-        if not e:
-            raise HTTPException(404, "No such set")
-        if e["status"] != "active":
-            raise HTTPException(409, "That workout is already closed")
-        key = (b.session_id, b.exercise_id, b.set_no)
-        if b.done:
-            c.execute("""INSERT INTO sets VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET
-                reps=excluded.reps, weight=excluded.weight, logged_at=excluded.logged_at""",
-                      (*key, e["reps"], e["weight"], b.reps, b.weight, now()))
+        if any(x.exercise_id not in ex for x in b.blocks):
+            raise HTTPException(400, "That exercise is not in this workout")
+        try:
+            started = datetime.fromisoformat(b.started_at).astimezone(TZ).isoformat(timespec="seconds") if b.started_at else now()
+        except ValueError:
+            raise HTTPException(400, "Bad start time")
+        if b.session_id:
+            s = c.execute("SELECT * FROM sessions WHERE id=? AND workout_id=? AND status='done'", (b.session_id, b.workout_id)).fetchone()
+            if not s:
+                raise HTTPException(404, "No such saved workout")
+            sid = s["id"]
+            c.execute("DELETE FROM sets WHERE session_id=?", (sid,))
+            c.execute("DELETE FROM results WHERE session_id=?", (sid,))
+            c.execute("UPDATE sessions SET feel=?, back=?, note=?, edited_at=? WHERE id=?",
+                      (b.feel, b.back, b.note.strip() or None, now(), sid))
         else:
-            c.execute("DELETE FROM sets WHERE session_id=? AND exercise_id=? AND set_no=?", key)
-    return {"ok": True}
-
-
-@app.post("/api/finish")
-def finish(b: FinishIn):
-    with db() as c:
-        s = c.execute("SELECT * FROM sessions WHERE id=? AND status='active'", (b.session_id,)).fetchone()
-        if not s:
-            raise HTTPException(409, "That workout is already closed")
-        if not c.execute("SELECT 1 FROM sets WHERE session_id=?", (s["id"],)).fetchone():
-            raise HTTPException(400, "Log at least one set, or cancel instead")
-        for e in c.execute("SELECT * FROM exercises WHERE workout_id=?", (s["workout_id"],)).fetchall():
-            rows = c.execute("SELECT reps,weight,target_reps FROM sets WHERE session_id=? AND exercise_id=? ORDER BY set_no",
-                             (s["id"], e["id"])).fetchall()
-            if e["is_main"]:
-                new, why = next_weight(e["weight"], e["step"], e["sets"], [tuple(r) for r in rows], b.feel, b.back)
-            else:
-                used = [r["weight"] for r in rows if r["weight"]]
-                if not used:
-                    continue
-                new, why = used[-1], "last weight used"
-            if e["is_main"] or new != e["weight"]:
-                c.execute("INSERT INTO weight_changes(at,session_id,exercise_id,old,new,reason) VALUES(?,?,?,?,?,?)",
-                          (now(), s["id"], e["id"], e["weight"], new, why))
-                c.execute("UPDATE exercises SET weight=? WHERE id=?", (new, e["id"]))
-        c.execute("UPDATE sessions SET status='done',finished_at=?,feel=?,back=?,note=? WHERE id=?",
-                  (now(), b.feel, b.back, b.note.strip() or None, s["id"]))
-        to_back(c, s["workout_id"])
+            sid = c.execute("""INSERT INTO sessions(workout_id,status,started_at,finished_at,feel,back,note,client_id)
+                               VALUES(?,'done',?,?,?,?,?,?)""",
+                            (b.workout_id, started, now(), b.feel, b.back, b.note.strip() or None, b.client_id)).lastrowid
+            to_back(c, b.workout_id)
+        given = {x.exercise_id: x for x in b.blocks}
+        for eid, e in ex.items():
+            x = given.get(eid) or BlockIn(exercise_id=eid, status="as_planned")
+            plan = [(e["reps"], e["weight"])] * e["sets"]
+            done = [(v.reps, v.weight) for v in x.sets]
+            status = x.status
+            if status == "changed" and not done:
+                raise HTTPException(400, f"{e['name']}: enter what you did, or mark it skipped")
+            if status == "changed" and done == plan:
+                status = "as_planned"
+            if status == "as_planned":
+                done = plan
+            if status == "skipped":
+                done = []
+            c.execute("""INSERT INTO results(session_id,exercise_id,status,plan_sets,plan_reps,plan_unit,plan_weight,note)
+                         VALUES(?,?,?,?,?,?,?,?)""",
+                      (sid, eid, status, e["sets"], e["reps"], e["unit"], e["weight"], x.note.strip() or None))
+            for n, (reps, w) in enumerate(done, 1):
+                c.execute("INSERT INTO sets VALUES(?,?,?,?,?,?,?,?)", (sid, eid, n, e["reps"], e["weight"], reps, w, now()))
         return state(c)
 
 
 @app.post("/api/skip")
-def skip(b: WorkoutRef):
+def skip(b: SkipIn):
     with db() as c:
-        if c.execute("SELECT 1 FROM sessions WHERE status='active'").fetchone():
-            raise HTTPException(409, "Finish or cancel the open workout first")
         if not c.execute("SELECT 1 FROM workouts WHERE id=?", (b.workout_id,)).fetchone():
             raise HTTPException(404, "No such workout")
-        c.execute("INSERT INTO sessions(workout_id,status,started_at,finished_at) VALUES(?,'skipped',?,?)",
-                  (b.workout_id, now(), now()))
+        c.execute("INSERT INTO sessions(workout_id,status,started_at,finished_at,note) VALUES(?,'skipped',?,?,?)",
+                  (b.workout_id, now(), now(), b.note.strip() or None))
         to_back(c, b.workout_id)
-        return state(c)
-
-
-@app.post("/api/cancel")
-def cancel(b: SessionRef):
-    with db() as c:
-        c.execute("DELETE FROM sessions WHERE id=? AND status='active'", (b.session_id,))
         return state(c)
 
 

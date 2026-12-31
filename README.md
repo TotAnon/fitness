@@ -1,6 +1,6 @@
 # Lift log
 
-Small single-user web app for logging lifts from a phone. Shows the next lift in line, logs sets, adjusts weights.
+Small single-user web app for logging lifts from a phone. Shows the next lift in line as the watch shows it. Mark each exercise as planned, changed (enter the real sets) or skipped, add notes, save once. Plan weights only change when you edit the plan.
 
 - **No login of its own.** Only expose it behind something like Cloudflare Access.
 - Port 8080. Data in `/data` (`fitness.db`), written as user 99:100.
