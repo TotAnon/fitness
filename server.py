@@ -19,6 +19,8 @@ HERE = Path(__file__).parent
 PLAN = Path(os.environ.get("FIT_PLAN", "/data/plan.json"))  # read once, when the database is empty
 # The watch calendar: [{"date": "2027-01-04", "workout": "Squat" or null, "runs": ["3 mi easy"]}]. Read on every request.
 SCHEDULE = Path(os.environ.get("FIT_SCHEDULE", "/data/schedule.json"))
+# Run files written by the sync tools: <id>.json, <id>.notes.json, trends.json, trends.notes.json. Read only here.
+RUNS = Path(os.environ.get("FIT_RUNS", "/data/runs"))
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS workouts(
@@ -205,6 +207,33 @@ def health():
 def get_state():
     with db() as c:
         return state(c)
+
+
+def read(p):
+    try:
+        return json.loads(p.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+@app.get("/api/runs")
+def runs():
+    t = read(RUNS / "trends.json") or {"runs": [], "weeks": []}
+    out = []
+    for r in reversed(t["runs"]):
+        n = read(RUNS / f"{r['id']}.notes.json") or {}
+        out.append(r | {"headline": n.get("headline")})
+    return {"trends": t | {"runs": None}, "notes": read(RUNS / "trends.notes.json"), "runs": out}
+
+
+@app.get("/api/runs/{rid}")
+def run(rid: int):
+    r = read(RUNS / f"{rid}.json")
+    if not r:
+        raise HTTPException(404, "No such run")
+    t = read(RUNS / "trends.json") or {"runs": []}
+    return {"run": r, "notes": read(RUNS / f"{rid}.notes.json"),
+            "earlier": [x for x in t["runs"] if x["start"] < r["start"]][-5:]}
 
 
 @app.post("/api/log")

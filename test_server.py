@@ -7,6 +7,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 CAL = os.path.join(os.path.dirname(os.environ["FIT_DB"]), "schedule.json")
 os.environ["FIT_SCHEDULE"] = CAL
+RUNDIR = Path(os.path.dirname(os.environ["FIT_DB"])) / "runs"
+os.environ["FIT_RUNS"] = str(RUNDIR)
 import server as s
 from fastapi import HTTPException
 
@@ -76,6 +78,25 @@ class T(unittest.TestCase):
         self.assertIsNone(s.get_state()["today"]["workout_id"])
         os.remove(CAL)
         self.assertIsNone(s.get_state()["today"])
+
+
+    def test_runs(self):
+        self.assertEqual(s.runs()["runs"], [])
+        RUNDIR.mkdir(exist_ok=True)
+        a = {"id": 1, "start": "2026-12-30 08:00:00", "pace_s": 600}
+        b = {"id": 2, "start": "2026-12-31 08:00:00", "pace_s": 540}
+        (RUNDIR / "trends.json").write_text(json.dumps({"runs": [a, b], "weeks": []}))
+        for r in (a, b):
+            (RUNDIR / f"{r['id']}.json").write_text(json.dumps(r))
+        (RUNDIR / "2.notes.json").write_text(json.dumps({"headline": "Hard, not easy", "stats": []}))
+        out = s.runs()
+        self.assertEqual([r["id"] for r in out["runs"]], [2, 1])
+        self.assertEqual(out["runs"][0]["headline"], "Hard, not easy")
+        one = s.run(2)
+        self.assertEqual(one["earlier"], [a])
+        self.assertEqual(one["notes"]["headline"], "Hard, not easy")
+        with self.assertRaises(HTTPException):
+            s.run(3)
 
 
 if __name__ == "__main__":

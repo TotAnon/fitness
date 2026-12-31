@@ -39,12 +39,42 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px soli
 textarea{width:100%;background:transparent;border:1px solid var(--line);border-radius:10px;padding:10px;margin-top:10px}
 #msg{color:var(--bad)}#msg:empty,#sync:empty{display:none}
 #sync{color:var(--go);font-size:15px}
+
+.nav{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}
+.nav a,.link{color:var(--go);text-decoration:none;font-weight:600;min-height:44px;display:inline-flex;align-items:center}
+.hero{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
+.tile{background:var(--card);border-radius:14px;padding:12px 14px}
+.tile .v{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.2}
+.tile .l{color:var(--dim);font-size:14px}
+.stat{background:var(--card);border-radius:14px;margin:12px 0;overflow:hidden}
+.stat>button{display:block;width:100%;text-align:left;border:0;border-radius:0;padding:12px 14px;min-height:0}
+.stat .top{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+.stat .l{color:var(--dim);font-size:14px}
+.stat .v{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+.verdict{display:flex;align-items:center;gap:8px;margin-top:4px;font-weight:600;font-size:16px}
+.verdict::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--dim);flex:none}
+.verdict.good::before{background:var(--done)}.verdict.watch::before{background:var(--go)}
+.verdict .more{margin-left:auto;color:var(--dim);font-weight:400;font-size:14px}
+.stat .why{padding:0 14px 14px;color:var(--text);font-size:16px}
+.chart{padding:0 8px 6px;position:relative}
+.chart svg{display:block;width:100%;height:auto;touch-action:pan-y}
+.chart text{fill:var(--dim);font-size:11px;font-family:system-ui,sans-serif}
+.chart .lab{fill:var(--text);font-weight:650}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}.grid2 .stat{margin:0}.grid2 .top{flex-direction:column;align-items:flex-start;gap:0}.grid2 .v{font-size:20px}
+.lead{font-size:19px;font-weight:650;line-height:1.35;margin:8px 0 4px}
+#tip{position:fixed;pointer-events:none;background:#0b0e11;border:1px solid var(--line);border-radius:8px;padding:6px 9px;font-size:14px;display:none;z-index:5;white-space:nowrap}
+#tip b{font-variant-numeric:tabular-nums}
+.legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--dim);font-size:13px;padding:0 14px 10px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.runrow{display:block;width:100%;text-align:left;padding:12px 0;border:0;border-top:1px solid var(--line);border-radius:0;min-height:0}
+.runrow:first-child{border-top:0}
 </style>
 </head>
 <body>
 <main>
 <p id="msg" role="alert"></p><p id="sync" role="status"></p>
 <div id="view"><p class="dim">Loading…</p></div>
+<div id="tip" role="tooltip"></div>
 </main>
 <script>
 const $=s=>document.querySelector(s), view=$('#view');
@@ -171,7 +201,159 @@ function drawHome(){const T=S.today,tw=T&&workout(T.workout_id);
       r.append(el('div',{class:'item'},b,s.status==='done'&&w?el('button',{'aria-label':'Edit '+s.name+' '+d,onclick:()=>open(w,s)},'Edit'):null))}
     view.append(r)}}
 
-function draw(){save('state',S);const y=scrollY;view.replaceChildren();draft?drawWorkout():drawHome();scrollTo(0,y)}
+
+// ---------- runs ----------
+const ZC=['#4f4a46','#76533a','#b0601f','#ec7a1e','#ffbd85'];// zone 1-5: one warm hue, brighter = harder
+const ZN=['Warm up','Easy','Aerobic','Threshold','Maximum'];
+const mmss=s=>s==null?'–':`${Math.floor(s/60)}:${String(Math.round(s%60)).padStart(2,'0')}`;
+const hms=s=>s>=3600?`${Math.floor(s/3600)}:${mmss(s%3600).padStart(5,'0')}`:mmss(s);
+const day=t=>new Date(t.replace(' ','T')).toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'});
+const NS='http://www.w3.org/2000/svg';
+function sv(tag,a={},...kids){const n=document.createElementNS(NS,tag);for(const[k,v]of Object.entries(a))if(v!=null)n.setAttribute(k,v);
+  for(const k of kids)n.append(typeof k==='string'?document.createTextNode(k):k);return n}
+const tip=$('#tip');
+function showTip(ev,rows){tip.replaceChildren(...rows.map(([v,l])=>el('div',{},el('b',{},v),' '+l)));tip.style.display='block';
+  const x=Math.min(ev.clientX+12,innerWidth-tip.offsetWidth-6),y=Math.max(6,ev.clientY-tip.offsetHeight-12);tip.style.left=x+'px';tip.style.top=y+'px'}
+const hideTip=()=>tip.style.display='none';
+addEventListener('scroll',hideTip,{passive:true});
+
+// Line over time. pts=[[t,y]]; invert puts small values on top (pace: faster is up). bands=[[from,to,color]] in y units.
+function lineChart({pts,yfmt,invert,bands,color='#e8eef3',label,unit}){
+  const W=340,H=150,L=36,R=8,T=8,B=20,ok=pts.filter(p=>p[1]!=null);if(ok.length<2)return null;
+  const xs=ok.map(p=>p[0]),ys=ok.map(p=>p[1]);let lo=Math.min(...ys),hi=Math.max(...ys);const pad=(hi-lo)*.08||5;lo-=pad;hi+=pad;
+  if(bands){lo=Math.min(lo,bands[0][0]);}
+  const x0=xs[0],x1=xs.at(-1),X=x=>L+(x-x0)/(x1-x0||1)*(W-L-R),Y=y=>{const f=(y-lo)/(hi-lo);return T+(invert?f:1-f)*(H-T-B)};
+  const g=sv('svg',{viewBox:`0 0 ${W} ${H}`,role:'img','aria-label':label});
+  for(const[a,b,c]of bands||[]){const ya=Y(Math.max(a,lo)),yb=Y(Math.min(b,hi));if(Math.min(b,hi)<=Math.max(a,lo))continue;
+    g.append(sv('rect',{x:L,y:Math.min(ya,yb),width:W-L-R,height:Math.abs(ya-yb),fill:c,opacity:.45}));if(Math.abs(ya-yb)>11)g.append(sv('text',{x:W-R-3,y:(ya+yb)/2+4,'text-anchor':'end',class:'lab'},'Z'+(bands.findIndex(x=>x[0]===a)+1)))}
+  const ticks=4;for(let i=0;i<=ticks;i++){const v=lo+(hi-lo)*i/ticks,y=Y(v);
+    g.append(sv('line',{x1:L,x2:W-R,y1:y,y2:y,stroke:'#343d46','stroke-width':.5}),sv('text',{x:L-4,y:y+4,'text-anchor':'end'},yfmt(v)))}
+  const span=x1-x0,step=span>3600?1200:span>1500?600:300;
+  for(let t=Math.ceil(x0/step)*step;t<=x1;t+=step)g.append(sv('text',{x:X(t),y:H-5,'text-anchor':'middle'},Math.round(t/60)+'m'));
+  let d='',gap=true;for(const p of pts){if(p[1]==null){gap=true;continue}d+=(gap?'M':'L')+X(p[0]).toFixed(1)+' '+Y(p[1]).toFixed(1);gap=false}
+  g.append(sv('path',{d,fill:'none',stroke:color,'stroke-width':2,'stroke-linejoin':'round'}));
+  const cross=sv('line',{y1:T,y2:H-B,stroke:'#a3aeb8','stroke-width':1,visibility:'hidden'}),dot=sv('circle',{r:4,fill:color,stroke:'#1e242a','stroke-width':2,visibility:'hidden'});
+  const hit=sv('rect',{x:L,y:0,width:W-L-R,height:H,fill:'transparent'});g.append(cross,dot,hit);
+  const move=ev=>{const b=g.getBoundingClientRect(),sx=(ev.clientX-b.left)*W/b.width,t=x0+(sx-L)/(W-L-R)*(x1-x0);
+    let best=ok[0];for(const p of ok)if(Math.abs(p[0]-t)<Math.abs(best[0]-t))best=p;
+    const px=X(best[0]);cross.setAttribute('x1',px);cross.setAttribute('x2',px);dot.setAttribute('cx',px);dot.setAttribute('cy',Y(best[1]));
+    cross.setAttribute('visibility','visible');dot.setAttribute('visibility','visible');showTip(ev,[[yfmt(best[1])+(unit||''),'at '+mmss(best[0])]])};
+  hit.addEventListener('pointermove',move);hit.addEventListener('pointerdown',move);
+  hit.addEventListener('pointerleave',()=>{cross.setAttribute('visibility','hidden');dot.setAttribute('visibility','hidden');hideTip()});
+  return g}
+
+// Vertical columns with a label on top. items=[{label,value,top,sub,color,tip}]
+function columns({items,label,max,invert}){
+  const W=340,H=150,T=22,B=36,n=items.length;if(!n)return null;const vals=items.map(i=>i.value).filter(v=>v!=null);
+  let hi=max??Math.max(...vals),lo=invert?Math.max(...vals)*1.08:0;if(invert)hi=Math.min(...vals)*.95;
+  const gap=6,bw=Math.min(56,(W-gap*(n+1))/n),x0=(W-(bw*n+gap*(n-1)))/2;
+  const h=v=>v==null?0:invert?Math.max(6,(lo-v)/(lo-hi)*(H-T-B)):Math.max(v>0?3:0,v/(hi||1)*(H-T-B));
+  const g=sv('svg',{viewBox:`0 0 ${W} ${H}`,role:'img','aria-label':label});
+  g.append(sv('line',{x1:0,x2:W,y1:H-B,y2:H-B,stroke:'#343d46'}));
+  items.forEach((it,i)=>{const x=x0+i*(bw+gap),hh=h(it.value),y=H-B-hh;
+    if(hh)g.append(sv('path',{d:`M${x} ${H-B}V${y+4}q0-4 4-4h${bw-8}q4 0 4 4V${H-B}z`,fill:it.color||'#338ced'}));
+    g.append(sv('text',{x:x+bw/2,y:y-6,'text-anchor':'middle',class:'lab'},it.top??''),
+      sv('text',{x:x+bw/2,y:H-B+14,'text-anchor':'middle'},it.label),sv('text',{x:x+bw/2,y:H-B+28,'text-anchor':'middle'},it.sub??''));
+    const hit=sv('rect',{x:x-gap/2,y:0,width:bw+gap,height:H,fill:'transparent'});
+    const t=ev=>showTip(ev,it.tip);hit.addEventListener('pointermove',t);hit.addEventListener('pointerdown',t);hit.addEventListener('pointerleave',hideTip);g.append(hit)});
+  return g}
+
+// Horizontal stacked bars: rows=[{label,parts:[{v,color,name}]}]
+function stacks({rows,label,fmt}){
+  const W=340,rh=26,L=64,R=44,H=rows.length*rh+4,max=Math.max(...rows.map(r=>r.parts.reduce((a,p)=>a+p.v,0)),1);
+  const g=sv('svg',{viewBox:`0 0 ${W} ${H}`,role:'img','aria-label':label});
+  rows.forEach((r,i)=>{let x=L;const y=i*rh+4,tot=r.parts.reduce((a,p)=>a+p.v,0);
+    g.append(sv('text',{x:0,y:y+14},r.label));
+    r.parts.forEach(p=>{const w=p.v/max*(W-L-R);if(w<.5)return;
+      const rect=sv('rect',{x,y,width:Math.max(0,w-2),height:rh-8,rx:3,fill:p.color});g.append(rect);
+      const t=ev=>showTip(ev,[[fmt(p.v),p.name+' · '+r.label]]);rect.addEventListener('pointermove',t);rect.addEventListener('pointerdown',t);rect.addEventListener('pointerleave',hideTip);x+=w});
+    g.append(sv('text',{x:x+4,y:y+14,class:'lab'},fmt(tot)))});
+  return g}
+
+function zoneBars(zs){const tot=zs.reduce((a,b)=>a+b,0)||1;
+  return stacks({label:'Time in heart-rate zones',fmt:mmss,rows:zs.map((v,i)=>({label:`Z${i+1} `+ZN[i],parts:[{v,color:ZC[i],name:Math.round(v/tot*100)+'%'}]})).reverse()})}
+
+const openStats=new Set();
+function statBlock(key,label,value,note,chart,extra){
+  const open=openStats.has(key),b=el('section',{class:'stat'});
+  const btn=el('button',{'aria-expanded':String(open),onclick(){open?openStats.delete(key):openStats.add(key);draw()}},
+    el('div',{class:'top'},el('span',{class:'l'},label),el('span',{class:'v'},value)),
+    note?el('div',{class:'verdict '+(note.tone||'')},note.verdict,el('span',{class:'more'},open?'Less':'Why')):null);
+  b.append(btn);if(chart)b.append(el('div',{class:'chart'},chart));if(extra)b.append(extra);
+  if(note&&open)b.append(el('p',{class:'why'},note.text));return b}
+
+let RUNS=null,RUN={};
+async function loadRuns(){try{RUNS=await api('api/runs');save('runs',RUNS)}catch(e){RUNS=load('runs',null);if(!RUNS){say(e.message);RUNS={runs:[],trends:{weeks:[]},notes:null}}}draw()}
+async function loadRun(id){try{RUN[id]=await api('api/runs/'+id)}catch(e){say(e.message);RUN[id]=false}draw()}
+
+function drawRun(id){const D=RUN[id];view.append(el('div',{class:'nav'},el('a',{href:'#runs'},'‹ Runs'),el('a',{href:'#'},'Today')));
+  if(D===undefined){RUN[id]=null;loadRun(id)}if(!D){view.append(el('p',{class:'dim'},D===false?'Could not load this run.':'Loading…'));return}
+  const r=D.run,N={};for(const s of D.notes?.stats||[])N[s.key]=s;
+  view.append(el('p',{class:'dim'},day(r.start)+(r.planned?' · '+r.planned.replace(/^\[\w+\] /,''):'')),el('h1',{},`${r.distance_mi.toFixed(2)} mi run`));
+  if(D.notes)view.append(el('p',{class:'lead'},D.notes.headline));else view.append(el('p',{class:'dim'},'Notes come a few minutes after the run syncs.'));
+  view.append(el('div',{class:'hero'},...[[r.distance_mi.toFixed(2),'miles'],[hms(r.duration_s),'time'],[mmss(r.pace_s),'avg pace /mi'],[r.avg_hr??'–','avg heart rate']]
+    .map(([v,l])=>el('div',{class:'tile'},el('div',{class:'v'},String(v)),el('div',{class:'l'},l)))));
+  const col=k=>r.series_cols.indexOf(k),S=r.series,fl=r.zone_floors;
+  const used=new Set();const blk=(k,...a)=>{used.add(k);return statBlock(k,...a)};
+  const hrBands=fl.map((f,i)=>[f,fl[i+1]??250,ZC[i]]);
+  view.append(blk('heart_rate','Heart rate',`${r.avg_hr} avg · ${r.max_hr} max`,N.heart_rate,
+    lineChart({pts:S.map(p=>[p[0],p[col('hr')]]),yfmt:v=>Math.round(v),bands:hrBands,label:'Heart rate over time, shaded by zone',unit:' bpm'})));
+  view.append(blk('zones','Time in zones',`${Math.round((r.zones_s[3]+r.zones_s[4])/60)} min hard`,N.zones,zoneBars(r.zones_s)));
+  view.append(blk('pace','Pace',mmss(r.pace_s)+' /mi',N.pace,
+    lineChart({pts:S.map(p=>[p[0],p[col('pace_s')]!=null&&p[col('pace_s')]<1200?p[col('pace_s')]:null]),yfmt:mmss,invert:true,color:'#338ced',label:'Pace over time, faster is higher',unit:' /mi'}),
+    el('div',{class:'legend'},'Faster is higher.')));
+  view.append(blk('splits','Splits',r.splits.length+(r.splits.length>1?' segments':' segment'),N.splits,
+    columns({label:'Pace per mile',invert:true,items:r.splits.map(s=>({label:s.mi===String(+s.mi|0)?'Mile '+s.mi:s.mi+' mi',value:s.pace_s,top:mmss(s.pace_s),sub:s.hr?s.hr+' bpm':'',
+      color:ZC[Math.max(0,fl.filter(f=>s.hr>=f).length-1)],tip:[[mmss(s.pace_s)+' /mi',s.miles+' mi'],[s.hr+' bpm','avg HR'],[s.cad+' spm','cadence'],['+'+s.gain_ft+' ft','climb']]}))}),
+    el('div',{class:'legend'},'Taller is faster. Color is the zone of the average heart rate.')));
+  const small=[['cadence','Cadence',r.cadence?r.cadence+' spm':'–'],['stride','Stride',r.stride_in?r.stride_in+' in':'–'],
+    ['form','Ground contact · bounce',`${r.gct_ms??'–'} ms · ${r.vo_cm??'–'} cm`],['training_effect','Training effect',`${r.te_aerobic??'–'} aerobic`],
+    ['distance','Distance',r.distance_mi.toFixed(2)+' mi'],['conditions','Conditions',`${r.temp_f??'–'}°F · +${r.gain_ft} ft`]]
+    .filter(([k])=>N[k]||(!D.notes&&!['distance','conditions'].includes(k)));
+  const g=el('div',{class:'grid2'});for(const[k,l,v]of small)g.append(blk(k,l,v,N[k]));view.append(g);
+  if(D.earlier.length){view.append(el('h2',{},'Compared with earlier runs'));
+    const all=[...D.earlier,{...r,start:r.start,id:r.id}];
+    view.append(el('section',{class:'stat'},el('div',{class:'chart',style:'padding-top:10px'},columns({label:'Average pace, this run and the 5 before',invert:true,
+      items:all.map(x=>({label:day(x.start).replace(/^\w+, /,''),value:x.pace_s,top:mmss(x.pace_s),sub:Math.round(x.avg_hr)+' bpm',color:x.id===r.id?'#338ced':'#4f5b66',
+        tip:[[mmss(x.pace_s)+' /mi',x.distance_mi+' mi'],[Math.round(x.avg_hr)+' bpm','avg HR']]}))})),
+      el('div',{class:'legend'},'Average pace per run; heart rate below. This run in blue.')))}}
+
+function drawRuns(){view.append(el('div',{class:'nav'},el('a',{href:'#'},'‹ Today')),el('h1',{},'Running'));
+  if(!RUNS){if(RUNS===null){RUNS=false;loadRuns()}view.append(el('p',{class:'dim'},'Loading…'));return}
+  const T=RUNS.trends,N={};for(const i of RUNS.notes?.items||[])N[i.key]=i;
+  if(RUNS.notes)view.append(el('p',{class:'lead'},RUNS.notes.headline),el('p',{class:'dim'},'Updated '+new Date(RUNS.notes.for_date+'T12:00').toLocaleDateString(undefined,{month:'short',day:'numeric'})));
+  const wk=T.weeks.slice(-8),wl=w=>new Date(w+'T12:00').toLocaleDateString(undefined,{month:'short',day:'numeric'});
+  const tb=(k,label,value,chart,extra)=>statBlock('t-'+k,N[k]?.title||label,value,N[k],chart,extra);
+  const cur=wk.at(-1);
+  view.append(tb('weekly_miles','Weekly miles',cur?cur.miles.toFixed(1)+' this week':'',columns({label:'Miles per week',
+    items:wk.map(w=>({label:wl(w.week),value:w.miles,top:w.miles.toFixed(1),sub:w.runs+' run'+(w.runs===1?'':'s'),color:'#338ced',tip:[[w.miles.toFixed(1)+' mi','week of '+wl(w.week)],[w.runs,'runs']]}))}),
+    el('div',{class:'legend'},'Weeks start Monday. Goal: 40+ mi/week.')));
+  const EC=[ZC[1],ZC[2],ZC[3]];
+  view.append(tb('effort_mix','Effort mix','',stacks({label:'Minutes per week by effort',fmt:v=>Math.round(v)+'m',rows:wk.map(w=>({label:wl(w.week),
+    parts:[{v:w.easy_min,color:EC[0],name:'easy'},{v:w.moderate_min,color:EC[1],name:'moderate'},{v:w.hard_min,color:EC[2],name:'hard'}]}))}),
+    el('div',{class:'legend'},...['Easy (Z1–2)','Moderate (Z3)','Hard (Z4–5)'].map((t,i)=>el('span',{},el('i',{style:'background:'+EC[i]}),t)))));
+  const ez=RUNS.runs.slice().reverse().filter(r=>r.easy_hr_pace_s);
+  view.append(tb('easy_pace','Pace at easy heart rate',ez.length?mmss(ez.at(-1).easy_hr_pace_s)+' /mi':'not enough yet',ez.length?columns({label:'Pace while in zone 2, per run',invert:true,
+    items:ez.slice(-8).map(r=>({label:day(r.start).replace(/^\w+, /,''),value:r.easy_hr_pace_s,top:mmss(r.easy_hr_pace_s),sub:r.easy_hr_min+'m',color:ZC[1],tip:[[mmss(r.easy_hr_pace_s)+' /mi','in zone 2'],[r.easy_hr_min+' min','in zone 2']]}))}):null,
+    el('div',{class:'legend'},'Pace while your heart rate was in zone 2, after warm-up. Taller is faster; minutes counted below.')));
+  for(const k of['form','goals','next'])if(N[k])view.append(tb(k,k,''));
+  view.append(el('h2',{},'Runs'));const list=el('section',{class:'card'});
+  for(const r of RUNS.runs)list.append(el('button',{class:'runrow',onclick:()=>location.hash='#run/'+r.id},
+    el('div',{class:'top',style:'display:flex;justify-content:space-between'},el('span',{},day(r.start)),el('span',{class:'dim'},`${r.distance_mi.toFixed(2)} mi · ${mmss(r.pace_s)} · ${Math.round(r.avg_hr)} bpm`)),
+    r.headline?el('div',{class:'dim'},r.headline):null));
+  view.append(list)}
+
+function latestRunCard(){if(!RUNS){if(RUNS===null){RUNS=false;loadRuns()}return null}
+  const r=RUNS.runs[0];const c=el('section',{class:'card'},el('div',{class:'nav'},el('h3',{},'Latest run'),el('a',{href:'#runs'},'All runs ›')));
+  if(!r)return c.append(el('p',{class:'dim'},'No runs yet.')),c;
+  c.append(el('button',{class:'runrow',onclick:()=>location.hash='#run/'+r.id},el('div',{},`${day(r.start)}: ${r.distance_mi.toFixed(2)} mi · ${mmss(r.pace_s)} /mi · ${Math.round(r.avg_hr)} bpm`),
+    r.headline?el('div',{class:'dim'},r.headline):null));return c}
+
+function draw(){save('state',S);hideTip();const y=scrollY,h=location.hash;view.replaceChildren();
+  if(h==='#runs')drawRuns();else if(h.startsWith('#run/'))drawRun(+h.slice(5));
+  else if(draft)drawWorkout();else{drawHome();const c=latestRunCard();if(c){const r=view.querySelector('h2');r?view.insertBefore(c,r):view.append(c)}}
+  if(draw.last!==h){draw.last=h;scrollTo(0,0)}else scrollTo(0,y)}
+addEventListener('hashchange',()=>{if(location.hash==='#runs')RUNS=RUNS||null;draw()});
 
 (async()=>{S=load('state',null);if(S)draw();
   try{S=await api('api/state');draw()}
