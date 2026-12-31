@@ -1,0 +1,10 @@
+[
+ {"name": "Squat", "exercises": [
+  {"name": "Back squat", "garmin_category": "SQUAT", "garmin_name": "BARBELL_BACK_SQUAT", "sets": 4, "reps": 4, "unit": "reps", "rest": 180, "weight": 45, "is_main": 1, "step": 10, "note": null},
+  {"name": "Dumbbell split squat", "garmin_category": "SQUAT", "garmin_name": "DUMBBELL_SPLIT_SQUAT", "sets": 3, "reps": 8, "unit": "reps", "rest": 60, "weight": null, "is_main": 0, "step": 0, "note": "8 each leg"},
+  {"name": "Leg curl", "garmin_category": "LEG_CURL", "garmin_name": "LEG_CURL", "sets": 3, "reps": 10, "unit": "reps", "rest": 60, "weight": null, "is_main": 0, "step": 0, "note": null}]},
+ {"name": "Bench", "exercises": [
+  {"name": "Bench press", "garmin_category": "BENCH_PRESS", "garmin_name": "BARBELL_BENCH_PRESS", "sets": 4, "reps": 4, "unit": "reps", "rest": 180, "weight": 45, "is_main": 1, "step": 5, "note": null},
+  {"name": "Chest-supported row", "garmin_category": "ROW", "garmin_name": "CHEST_SUPPORTED_DUMBBELL_ROW", "sets": 3, "reps": 8, "unit": "reps", "rest": 60, "weight": null, "is_main": 0, "step": 0, "note": null},
+  {"name": "Triceps pressdown", "garmin_category": "TRICEPS_EXTENSION", "garmin_name": "TRICEPS_PRESSDOWN", "sets": 3, "reps": 10, "unit": "reps", "rest": 60, "weight": null, "is_main": 0, "step": 0, "note": null}]}
+]

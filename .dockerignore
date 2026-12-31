@@ -1,0 +1,5 @@
+.git
+.github
+*.db*
+plan.json
+!sample-plan.json

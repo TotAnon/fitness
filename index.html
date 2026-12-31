@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14181c">
+<title>Lift log</title>
+<style>
+:root{color-scheme:dark;--bg:#14181c;--card:#1e242a;--line:#343d46;--text:#eef1f3;--dim:#a3aeb8;--go:#f2b63c;--goink:#1b1503;--done:#5cc48d;--bad:#ff8f7d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:17px/1.45 system-ui,sans-serif;padding:env(safe-area-inset-top) 0 calc(110px + env(safe-area-inset-bottom))}
+main{max-width:560px;margin:auto;padding:16px}
+h1{font-size:30px;line-height:1.15;margin:4px 0}
+h2{font-size:19px;margin:28px 0 8px}
+h3{font-size:18px;margin:0}
+p{margin:4px 0}
+.dim{color:var(--dim);font-size:15px}
+.card{background:var(--card);border-radius:14px;padding:16px;margin:12px 0}
+button,input,textarea{font:inherit;color:inherit}
+button{min-height:48px;border-radius:10px;border:1px solid var(--line);background:transparent;padding:0 16px;cursor:pointer;touch-action:manipulation}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--go);outline-offset:2px}
+.go{background:var(--go);color:var(--goink);border-color:var(--go);font-weight:700;width:100%;min-height:56px}
+.row{display:flex;gap:10px;margin-top:10px}.row>*{flex:1}
+.item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid var(--line)}
+.item:first-child{border-top:0}
+.set{display:grid;grid-template-columns:22px 1fr 1fr 54px;gap:8px;align-items:center;margin-top:10px}
+.step{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.step button{border:0;border-radius:0;padding:0;width:36px;flex:none;font-size:22px}
+.step input{width:100%;min-width:0;border:0;background:transparent;text-align:center;font-weight:650;font-variant-numeric:tabular-nums;padding:0}
+.tick{padding:0;font-size:22px}
+.set.on .tick{background:var(--done);border-color:var(--done);color:#08210f}
+.set.on .step{border-color:var(--done)}
+.heads{color:var(--dim);font-size:14px;text-align:center;margin-top:8px}
+.pick button[aria-pressed=true]{background:var(--text);color:var(--bg)}
+textarea{width:100%;background:transparent;border:1px solid var(--line);border-radius:10px;padding:10px;margin-top:10px}
+#bar{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:10px 16px calc(10px + env(safe-area-inset-bottom));display:none}
+#bar>div{max-width:560px;margin:auto;display:flex;align-items:center;justify-content:space-between;gap:12px}
+#clock{font-size:30px;font-weight:700;font-variant-numeric:tabular-nums}
+#msg{color:var(--bad)}#msg:empty,#sync:empty{display:none}
+#sync{color:var(--go);font-size:15px}
+</style>
+</head>
+<body>
+<main>
+<p id="msg" role="alert"></p><p id="sync" role="status"></p>
+<div id="view"><p class="dim">Loading…</p></div>
+</main>
+<div id="bar"><div><span class="dim">Rest</span><span id="clock"></span><button id="stop">Skip rest</button></div></div>
+<script>
+const $=s=>document.querySelector(s), view=$('#view');
+let S=null, pick={feel:null,back:'ok'}, note='', restEnd=0, sending=false;
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+let pending=load('pending',{}), drafts=load('drafts',{});
+
+function el(tag,props={},...kids){const n=document.createElement(tag);
+  for(const[k,v]of Object.entries(props)){if(k==='class')n.className=v;else if(k.startsWith('on'))n[k]=v;else if(v!=null)n.setAttribute(k,v)}
+  n.append(...kids.filter(k=>k!=null));return n}
+const say=t=>$('#msg').textContent=t||'';
+
+async function api(path,body){
+  let r;try{r=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json','X-Fit':'1'}:{},body:body&&JSON.stringify(body),redirect:'manual'})}
+  catch{throw{net:true,message:'No connection. Try again in a moment.'}}
+  if(r.type==='opaqueredirect')throw{net:true,message:'Your sign-in expired. Reload the page.'};
+  const j=await r.json().catch(()=>null);
+  if(!r.ok||!j)throw{net:r.status>=500||!j,message:typeof j?.detail==='string'?j.detail:'That did not save. Check the numbers.'};
+  return j}
+
+async function act(path,body){say();try{S=await api(path,body);draw();return true}catch(e){say(e.message);return false}}
+
+async function flush(){
+  if(sending)return;sending=true;
+  for(const k of Object.keys(pending)){const v=pending[k];
+    try{await api('api/set',v);if(pending[k]===v)delete pending[k]}
+    catch(e){if(e.net)break;if(pending[k]===v)delete pending[k];say(e.message)}}
+  save('pending',pending);sending=false;
+  const n=Object.keys(pending).length;
+  $('#sync').textContent=n?`${n} set${n>1?'s':''} saved on this phone, waiting for a connection`:''}
+setInterval(()=>Object.keys(pending).length&&flush(),5000);addEventListener('online',flush);
+
+const key=(e,n)=>`${S.active.id}-${e.id}-${n}`;
+const logged=(e,n)=>S.active.sets.find(s=>s.exercise_id===e.id&&s.set_no===n);
+function values(e,n){
+  const l=logged(e,n);if(l)return{reps:l.reps,weight:l.weight};
+  const d=drafts[key(e,n)]||{};let w=e.weight;
+  for(let i=n-1;i>0;i--){const p=logged(e,i);if(p){w=p.weight;break}}
+  return{reps:d.reps??e.reps,weight:d.weight!==undefined?d.weight:w}}
+
+function put(e,n,v,done){
+  const A=S.active;A.sets=A.sets.filter(s=>!(s.exercise_id===e.id&&s.set_no===n));
+  if(done)A.sets.push({exercise_id:e.id,set_no:n,...v});
+  const k=key(e,n);
+  if(done)delete drafts[k];else drafts[k]=v;
+  save('drafts',drafts);
+  pending[k]={session_id:A.id,exercise_id:e.id,set_no:n,...v,done};save('pending',pending);flush()}
+
+function change(e,n,f,val){const v={...values(e,n),[f]:val};
+  if(logged(e,n))put(e,n,v,true);else{drafts[key(e,n)]=v;save('drafts',drafts)}draw()}
+
+function stepper(e,n,f,by,label){const v=values(e,n)[f];
+  const inp=el('input',{type:'text',inputmode:f==='weight'?'decimal':'numeric','aria-label':label,
+    onfocus(){this.select()},onchange(){const x=this.value.trim()===''?null:Number(this.value);
+      if(x!==null&&(!isFinite(x)||x<0)||x===null&&f==='reps'){draw();return}change(e,n,f,f==='reps'?Math.round(x):x)}});
+  inp.value=v??'';inp.placeholder=f==='weight'?'lb':'';
+  return el('div',{class:'step'},el('button',{'aria-label':label+' down',onclick:()=>change(e,n,f,Math.max(0,(v||0)-by))},'−'),inp,
+    el('button',{'aria-label':label+' up',onclick:()=>change(e,n,f,(v||0)+by)},'+'))}
+
+const plan=e=>`${e.sets} x ${e.reps}${e.unit==='sec'?' sec':''}${e.weight?' @ '+e.weight+' lb':''}`;
+
+function drawWorkout(){const A=S.active,W=A.workout;
+  view.append(el('h1',{},W.name));
+  for(const e of W.exercises){
+    const box=el('section',{class:'card'},el('h3',{},e.name),el('p',{class:'dim'},plan(e)+(e.note?' · '+e.note:'')),
+      el('div',{class:'set heads'},el('span'),el('span',{},'Weight (lb)'),el('span',{},e.unit==='sec'?'Seconds':'Reps'),el('span',{},'Done')));
+    const count=Math.max(e.sets,...A.sets.filter(s=>s.exercise_id===e.id).map(s=>s.set_no),load('extra',{})[A.id+'-'+e.id]||0);
+    for(let n=1;n<=count;n++){const on=!!logged(e,n);
+      box.append(el('div',{class:'set'+(on?' on':'')},el('span',{class:'dim'},String(n)),
+        stepper(e,n,'weight',5,`${e.name} set ${n} weight`),stepper(e,n,'reps',e.unit==='sec'?5:1,`${e.name} set ${n} ${e.unit}`),
+        el('button',{class:'tick','aria-label':`${e.name} set ${n} done`,'aria-pressed':String(on),
+          onclick(){put(e,n,values(e,n),!on);if(!on)rest(e.rest);draw()}},on?'✓':'')))}
+    if(count<20)box.append(el('div',{class:'row'},el('button',{onclick(){const x=load('extra',{});x[A.id+'-'+e.id]=count+1;save('extra',x);draw()}},'Add a set')));
+    view.append(box)}
+  const opt=(g,v,t)=>el('button',{'aria-pressed':String(pick[g]===v),onclick(){pick[g]=v;draw()}},t);
+  const ta=el('textarea',{rows:2,placeholder:'Note (optional)','aria-label':'Note',oninput(){note=this.value}});ta.value=note;
+  view.append(el('section',{class:'card'},el('h3',{},'Finish up'),
+    el('p',{class:'dim'},'Could you have done 2 more reps on the main sets?'),el('div',{class:'row pick'},opt('feel','easy','Yes'),opt('feel','hard','No')),
+    el('p',{class:'dim',style:'margin-top:14px'},'How does your back feel?'),el('div',{class:'row pick'},opt('back','ok','Fine'),opt('back','worse','Worse')),
+    ta,el('div',{class:'row'},el('button',{class:'go',onclick:finish},'Finish workout')),
+    el('div',{class:'row'},el('button',{onclick(){if(confirm('Cancel this workout and erase its sets?'))cancel()}},'Cancel workout'))))}
+
+function clean(){const id=S.active.id+'-';for(const o of[pending,drafts])for(const k in o)if(k.startsWith(id))delete o[k];
+  save('pending',pending);save('drafts',drafts);pick={feel:null,back:'ok'};note='';restEnd=0;tick()}
+async function finish(){
+  if(!pick.feel)return say('Answer the 2 more reps question first.'),scrollTo(0,0);
+  await flush();if(Object.keys(pending).length){say('Some sets have not been sent yet. Finish when you have a connection.');return scrollTo(0,0)}
+  const a=S.active;if(await act('api/finish',{session_id:a.id,...pick,note})){const n=S.active;S.active=a;clean();S.active=n;draw()}scrollTo(0,0)}
+async function cancel(){const a=S.active;if(await act('api/cancel',{session_id:a.id})){S.active=a;clean();S.active=null;draw()}scrollTo(0,0)}
+
+function drawHome(){const[next,...later]=S.queue;
+  view.append(el('p',{class:'dim'},'Next lift'),el('h1',{},next.name));
+  const c=el('section',{class:'card'});
+  for(const e of next.exercises)c.append(el('div',{class:'item'},el('span',{},e.name),el('span',{class:'dim'},plan(e))));
+  view.append(c,el('button',{class:'go',onclick:()=>act('api/start',{workout_id:next.id})},'Start '+next.name.toLowerCase()),
+    el('div',{class:'row'},el('button',{onclick(){if(confirm(`Skip ${next.name.toLowerCase()} and move it to the back of the line?`))act('api/skip',{workout_id:next.id})}},'Skip it')));
+  view.append(el('h2',{},'Do a different one'));const q=el('section',{class:'card'});
+  for(const w of later)q.append(el('div',{class:'item'},el('span',{},w.name),el('button',{'aria-label':'Start '+w.name,onclick:()=>act('api/start',{workout_id:w.id})},'Start')));
+  view.append(q);
+  if(S.recent.length){view.append(el('h2',{},'Recent'));const r=el('section',{class:'card'});
+    for(const s of S.recent){const d=new Date(s.started_at).toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'});
+      const b=el('div',{},el('div',{},`${d}: ${s.name}${s.status==='skipped'?' (skipped)':''}`));
+      if(s.main.length)b.append(el('div',{class:'dim'},s.main.map(m=>`${m.reps} @ ${m.weight??'?'}`).join(', ')));
+      for(const x of s.changes)b.append(el('div',{class:'dim'},`Next time ${x.new} lb (${x.reason})`));
+      r.append(el('div',{class:'item'},b))}
+    view.append(r)}}
+
+function draw(){const y=scrollY;view.replaceChildren();S.active?drawWorkout():drawHome();scrollTo(0,y)}
+function rest(s){restEnd=Date.now()+s*1000;tick()}
+function tick(){const left=Math.ceil((restEnd-Date.now())/1000);
+  if(restEnd&&left<=0){restEnd=0;navigator.vibrate?.([200,100,200])}
+  $('#bar').style.display=restEnd?'block':'none';if(restEnd)$('#clock').textContent=`${Math.floor(left/60)}:${String(left%60).padStart(2,'0')}`}
+setInterval(tick,250);$('#stop').onclick=()=>{restEnd=0;tick()};
+
+(async()=>{await flush();
+  try{S=await api('api/state');
+    if(S.active)for(const k in pending){const p=pending[k];if(p.session_id!==S.active.id)continue;
+      S.active.sets=S.active.sets.filter(s=>!(s.exercise_id===p.exercise_id&&s.set_no===p.set_no));if(p.done)S.active.sets.push(p)}
+    draw()}
+  catch(e){say(e.message);view.replaceChildren(el('button',{class:'go',onclick:()=>location.reload()},'Reload'))}})();
+</script>
+</body>
+</html>
